@@ -14,6 +14,9 @@ Everything from the original is kept (profiles, blacklist, settings), plus:
 - When you take an RoE yourself, its id is logged to chat so you can add it to the repeatables.
 - Shared theme with a pinned close button.
 
+## The button
+The addon starts as a small button (a medal symbol). Click it to open the window; closing the window brings the button back. Drag it anywhere: it stays there, also after a reboot. `/roehelper button on|off|reset` (off = the plain window as before, reset = default place).
+
 ## Install
 
 1. Make sure no older copy of the addon is loaded (`/addon unload roehelper`).
@@ -45,5 +48,35 @@ Original addon by Cair, Ashita port by Commandobill (MIT). This fork keeps their
 
 The window UI and additions to the original addon were written with the help of Claude (Anthropic); the original code by Cair and Commandobill is theirs. It has not been fully tested in game, so expect bugs and please report them.
 
-## 1.3.0 additions
-- **Aurora look** and a **font scale slider** (25-150%) at the bottom right of the window. The scale is remembered in `config\addons\roehelper\ui.cfg`. Not tested in game.
+## Looks
+
+The window can be switched between five looks with the **Look** button at the bottom left: Modern (the classic gold), Aurora, Game (the game's own menu windows), YunaUI and VenGo (with 7 accent colours and 6 backgrounds). The choice is remembered per addon.
+
+Based on YunaUI by Yunas - https://github.com/YunasXI/yunaui
+
+The VenGo colour themes are based on VenGo by ChadBrowick - https://github.com/ChadBrowick/VenGo (GPL-3.0). The window textures of the Game look are from XIUI - https://github.com/tirem/XIUI (GPL-3.0). The artwork they show belongs to Square Enix. The font is TeX Gyre Adventor (GUST Font License, see fonts\GUST-texgyreadventor.txt).
+
+### License
+The original code stays under its MIT license (LICENSE). The additions that use GPL-3.0 material (skins.lua, windowskin.lua, yunastyle.lua, assets, fonts), and therefore the addon as distributed with them, are under the GNU GPL v3 (LICENSE-GPL-3.0.txt, NOTICE-YunaUI.txt, NOTICE-VenGo.txt).
+
+
+## Categories (1.10.0)
+- **Categories...** button / `/roehelper cats`: tick which RoE categories auto mode may turn on (e.g. untick Content/Dynamis). `/roehelper cat <Top/Sub> on|off` for the chat. RoEs you add yourself are never blocked.
+- Messages show the category after the RoE name, e.g. `Vanquish One Enemy (Tutorial/Basics)`.
+- "Do that again" waits until First Step Forward is complete.
+
+## Do that again (1.9.0)
+Talk to a guild master, A.M.A.N. Liaison, Isakoth, Unity Concord, Greyson, Gorpa-Masorpa or a Home Point while its RoE is off: auto mode turns the RoE on and a box says "talk to him again". It is part of auto mode, with no separate switch.
+
+## Fight (1.8.0)
+- **Fight**: while you are engaged with a monster, auto mode turns on the RoEs that match it - Subjugation / named-monster RoEs (by server id or name), Vanquish One / Multiple Enemies, the next "Level N <job>" RoE of your job and the RoE of your current mission. They come off 90 s after the fight. Toggle in the window or `/roehelper autofight [on|off]`.
+- Not done: ecosystem RoEs ("Vanquish Beasts"...), because the client cannot tell a monster's ecosystem. Unity RoEs are skipped.
+
+## Auto mode extras (1.6.0)
+- **Drops**: an item that lands in the treasure pool and has a `Spoils (item)` RoE turns that RoE on. Toggle in the window or `/roehelper autodrops [on|off]`.
+- **Leaving a zone** takes off that zone's Conflict / Region RoEs and the drop-triggered Spoils RoEs.
+- **Full RoE list**: off-day geode and -ite stone RoEs are taken off to make room, then the add is retried.
+
+## Level sync window and beginner mode (1.7.0)
+- **Level sync window**: becoming level synced opens a window with every Level Sync RoE and an on / off box for each. `/roehelper sync`, `/roehelper autosyncwin [on|off]`, `/roehelper syncid <id>`.
+- **Beginner mode**: a guide for the Basics > Tutorial RoEs. `/roehelper beginner [on|off]`.

@@ -3,7 +3,7 @@
 -- Description: Create and manage RoE profiles with configurable settings
 
 addon.name    = 'roehelper'
-addon.version = '1.3.0'
+addon.version = '1.20.0'
 addon.author  = 'Original by Cair, ported by Commandobill; UI by Adamantking'
 addon.desc    = 'Create and activate RoE profiles'
 addon.link    = 'https://github.com/commandobill/roe'
@@ -14,12 +14,16 @@ local struct    = require('struct')
 local bit       = require('bit')
 local coroutine = coroutine
 local roe_mapping = require('roe_mapping')
+local roe_info = require('roe_info')      -- April 2026 list: objective count and rewards per RoE
+
+-- Mute: switches off the addon's own messages and its "do that again" box. Replies to a command you typed are still shown.
+local MUTE = { on = false, cmd = false }
 
 -- Print error message
-local function eprint(msg) print(chat.header('roehelper') .. chat.error(msg)) end
+local function eprint(msg) if MUTE.on and not MUTE.cmd then return end print(chat.header('roehelper') .. chat.error(msg)) end
 
 -- Print normal message
-local function nprint(msg) print(chat.header('roehelper') .. chat.message(msg)) end
+local function nprint(msg) if MUTE.on and not MUTE.cmd then return end print(chat.header('roehelper') .. chat.message(msg)) end
 
 -- Fuzzy string matching function using Ashita v4 string utilities
 local function fuzzy_match(search_term, target_string)
@@ -163,6 +167,15 @@ local defaults = T{
     clearprogress = false,
     clearall      = false,
     repeatables   = T{ 15, 117 },
+    auto          = false,     -- auto mode: keep this zone's Conflict RoE and today's geode / -ite stone set
+    mini          = false,     -- compact window
+    grey_unimpl   = true,      -- categories window: grey out categories the server does not implement
+    cats_off      = T{},       -- RoE categories ("Top/Sub") that auto mode must not turn on
+    fight         = true,      -- auto mode: turn on the RoEs that match the monster you are fighting (Subjugation, kill, level, mission)
+    drops         = true,      -- auto mode: turn on the Spoils RoE of an item a monster just dropped
+    syncwin       = true,      -- open the Level Sync RoE window when you become level synced
+    mute          = false,     -- mute: no chat messages from the addon (except replies to your commands) and no "do that again" box
+    beginner      = false,     -- beginner mode: walks you through the Basics / Tutorial RoEs
 }
 
 -- State management
@@ -173,9 +186,39 @@ local roe = T{
     settings  = config.load(defaults)
 }
 
+-- "Conflict: <zone>" RoEs are repeatable, so the game's completed flag never counts for them
+local function completed(id)
+    if not roe.complete[id] then return false end
+    local name = roe_mapping[id]
+    if type(name) == 'string' and name:find('^Conflict:') then return false end
+    return true
+end
+
+-- categories: the game's RoE book sections ("Tutorial/Basics", "Content/Dynamis"...)
+local cats = require('roe_cats')
+local function cat_of(id) local i = cats.of[id] return i and cats.list[i] or nil end
+local function rn(id)                                   -- name with its category, for messages
+    local n = roe_mapping[id] or ('#' .. id)
+    local c = cat_of(id)
+    return c and ('%s (%s)'):format(n, c) or n
+end
+
+-- RoE names in chat are orange: the chat colour number is set with /roehelper namecolor <n> (default 68; "test" shows the palette)
+MUTE.col = 68
+MUTE.c = function(text)
+    local c = tonumber(roe.settings.namecolor) or MUTE.col
+    if c < 1 or c > 255 then c = MUTE.col end
+    return string.char(0x1E, c) .. text .. string.char(0x1E, 106)
+end
+local function cat_allowed(id)
+    local c = cat_of(id)
+    return not c or not (roe.settings.cats_off and roe.settings.cats_off[c])
+end
+
 -- Register settings update handler
 config.register('settings', 'settings_update', function(s)
     if s then roe.settings = s end
+    MUTE.on = roe.settings.mute == true
     config.save()
 end)
 
@@ -189,7 +232,7 @@ end
 -- Accept a specific RoE objective
 local function accept_roe(id)
     id = tonumber(id)
-    if not id or roe.complete[id] or roe.active[id] then return end
+    if not id or completed(id) or roe.active[id] then return end
     if id >= 4008 and id <= 4021 then return end
     send_roe_packet(0x10C, id)
 end
@@ -284,7 +327,7 @@ ashita.events.register('packet_in','roe_in', function(e)
         if was_known then
             for id in pairs(roe.active) do
                 if old_active[id] == nil then
-                    nprint(('RoE taken: #%d  %s   (repeatable: /roehelper repeat add %d)'):format(id, roe_mapping[id] or '?', id))
+                    nprint(('RoE taken: #%d  %s   (repeatable: /roehelper repeat add %d)'):format(id, roe_mapping[id] and rn(id) or '?', id))
                 end
             end
         end
@@ -349,7 +392,7 @@ local function add_roe(input)
     
     if id then
         -- Input is a number, treat as ID
-        if roe.complete[id] then 
+        if completed(id) then 
             local name = roe_mapping[id] or "Unknown"
             eprint(('RoE objective %d (%s) is already completed'):format(id, name))
             return 
@@ -367,7 +410,7 @@ local function add_roe(input)
         
         accept_roe(id)
         local name = roe_mapping[id] or "Unknown"
-        nprint(('Added RoE objective %d: %s'):format(id, name))
+        nprint(('Added RoE objective %d: %s'):format(id, MUTE.c(name)))
     else
         -- Input is not a number, treat as name search
         local results = find_roe_by_name(input)
@@ -377,7 +420,7 @@ local function add_roe(input)
             return
         elseif #results == 1 then
             local result = results[1]
-            if roe.complete[result.id] then 
+            if completed(result.id) then 
                 eprint(('RoE objective %d (%s) is already completed'):format(result.id, result.name))
                 return 
             end
@@ -391,7 +434,7 @@ local function add_roe(input)
             end
             
             accept_roe(result.id)
-            nprint(('Added RoE objective %d: %s'):format(result.id, result.name))
+            nprint(('Added RoE objective %d: %s'):format(result.id, MUTE.c(result.name)))
         else
             -- Multiple matches found - check if there's a 100% match
             local perfect_match = nil
@@ -404,7 +447,7 @@ local function add_roe(input)
             
             if perfect_match then
                 -- Use the perfect match automatically
-                if roe.complete[perfect_match.id] then 
+                if completed(perfect_match.id) then 
                     eprint(('RoE objective %d (%s) is already completed'):format(perfect_match.id, perfect_match.name))
                     return 
                 end
@@ -418,7 +461,7 @@ local function add_roe(input)
                 end
                 
                 accept_roe(perfect_match.id)
-                nprint(('Added RoE objective %d: %s'):format(perfect_match.id, perfect_match.name))
+                nprint(('Added RoE objective %d: %s'):format(perfect_match.id, MUTE.c(perfect_match.name)))
             else
                 -- No perfect match, show multiple results
                 eprint(('Multiple RoE objectives found matching "%s":'):format(input))
@@ -461,7 +504,7 @@ local function rem_roe(input)
         
         cancel_roe(id)
         local name = roe_mapping[id] or "Unknown"
-        nprint(('Removed RoE objective %d: %s'):format(id, name))
+        nprint(('Removed RoE objective %d: %s'):format(id, MUTE.c(name)))
     else
         -- Input is not a number, treat as name search
         local results = find_roe_by_name(input)
@@ -481,7 +524,7 @@ local function rem_roe(input)
             end
             
             cancel_roe(result.id)
-            nprint(('Removed RoE objective %d: %s'):format(result.id, result.name))
+            nprint(('Removed RoE objective %d: %s'):format(result.id, MUTE.c(result.name)))
         else
             -- Multiple matches found - check if there's a 100% match
             local perfect_match = nil
@@ -504,7 +547,7 @@ local function rem_roe(input)
                 end
                 
                 cancel_roe(perfect_match.id)
-                nprint(('Removed RoE objective %d: %s'):format(perfect_match.id, perfect_match.name))
+                nprint(('Removed RoE objective %d: %s'):format(perfect_match.id, MUTE.c(perfect_match.name)))
             else
                 -- No perfect match, show multiple results
                 eprint(('Multiple RoE objectives found matching "%s":'):format(input))
@@ -549,7 +592,7 @@ local function addall_roe(input)
         for i = 1, 10 do
             local result = results[i]
             local status = ""
-            if roe.complete[result.id] then
+            if completed(result.id) then
                 status = " (completed)"
             elseif roe.active[result.id] then
                 status = " (active)"
@@ -568,7 +611,7 @@ local function addall_roe(input)
     
     -- Count how many objectives we can actually add
     for _, result in ipairs(results) do
-        if not roe.complete[result.id] and not roe.active[result.id] and not (result.id >= 4008 and result.id <= 4021) then
+        if not completed(result.id) and not roe.active[result.id] and not (result.id >= 4008 and result.id <= 4021) then
             objectives_to_add = objectives_to_add + 1
         end
     end
@@ -585,7 +628,7 @@ local function addall_roe(input)
     local skipped_reasons = {}
     
     for _, result in ipairs(results) do
-        if roe.complete[result.id] then 
+        if completed(result.id) then 
             skipped_count = skipped_count + 1
             skipped_reasons[#skipped_reasons + 1] = ('%d (%s) - already completed'):format(result.id, result.name)
         elseif roe.active[result.id] then 
@@ -722,11 +765,68 @@ ROE - Command List
 /roehelper help
     Show this help menu.
 
+/roehelper mute [on|off]
+    Turn off all messages from the addon and the "do that again" box (replies to your commands still show).
+
+/roehelper info <id or name>
+    Show a RoE's category, how many it needs and its rewards (sparks, exp, ...).
+
 /roehelper ui
     Toggle the RoE helper window (zone RoEs, element stones, dailies, repeatables).
 
+/roehelper button [on|off|reset]
+    The addon starts as a small draggable button (it stays where you put it); click it to open the window, close the window to get the button back. off = the plain window as before, reset = default place.
+
 /roehelper zone
     Add the combat RoEs and day/weather stones for your current zone.
+
+/roehelper auto [on|off]
+    Auto mode: when your zone or the day changes, add the zone's Conflict RoE and the day's geode and -ite stone
+    (and take off the ones auto mode added earlier that no longer fit).
+
+/roehelper beginner [on|off]
+    Beginner mode: a guide window that goes through the Basics > Tutorial RoEs, accepts the ones it can and tells you in the chat
+    and in the window what to do next.
+
+/roehelper cats
+    Open / close the category filter: tick which RoE categories (Tutorial/Basics, Content/Dynamis ...) auto mode may turn on.
+
+/roehelper cat <Top/Sub> on|off
+    Allow / block one category for auto mode, e.g. /roehelper cat Content/Dynamis off.
+
+/roehelper sync
+    Open / close the Level Sync RoE window. It also opens by itself when you become level synced
+    (/roehelper autosyncwin [on|off]; /roehelper syncid <id> if the Level Sync status id is not 269).
+
+/roehelper spoiloffer [on|off]
+    When you engage a monster whose name matches a Spoils RoE (a Giant Bat -> Spoils (Bat Wing)), a window offers to turn
+    that RoE on (Add / Add all / Not now / Never for this one). The same window opens when an item in the treasure pool
+    (Bat Wing, Zinc Ore...) has a Spoils RoE that is not on. Works with or without auto mode (with auto mode and Drops on,
+    drops are turned on by themselves, without asking). Default on.
+
+/roehelper stoneclean [on|off]
+    Auto mode: when the day changes (and when the addon starts), the geode and -ite stone RoEs of every element that is not
+    today's are taken off, also the ones you added yourself. A stone that is 80% or more done stays. Default on.
+
+/roehelper namelist [on|off]
+    A chat line for every RoE added ("Added: ...") or taken off ("Taken off: ..."), with the name in orange. Default on.
+
+/roehelper namecolor <1-255> | test
+    The chat colour of those names. The orange is a guess at the game's colour number (68): "namecolor test" prints
+    the palette, pick the orange you like and set it with its number.
+
+/roehelper autofight [on|off]
+    Auto mode: a Subjugation / named-monster RoE is only on while that monster is your <bt>: it is taken off 10 s after you
+    switch target, it dies or you disengage. When you are engaged with a monster, turn on the RoEs that match it: Subjugation and other named-monster
+    RoEs (by the monster's id or name), the generic Vanquish kill RoEs, the next "Level N <job>" RoE of your job and the RoE
+    of your current nation / Zilart / CoP mission. They come off again 90 s after the fight.
+
+/roehelper mini
+    Switch the window between full size and the compact mini window.
+
+/roehelper clearzone | clearconflicts | clearcrystals | clearspoils
+    Remove all zone (Conflict and Region) RoEs, only the Conflict RoEs, the crystal RoEs, or every Spoils RoE
+    (crystals, geodes, -ite stones, monster drops, chips, Unity spoils).
 
 /roehelper repeat <add|rem|list> [id or name]
     Manage the repeatables list shown in the window.
@@ -789,6 +889,7 @@ ROE - Command List
 end
 
 -- Command dispatch table
+local close_again = function() end            -- set once the "do that again" state exists
 local handlers = {
     save      = save_profile,
     list      = list_profiles,
@@ -802,15 +903,55 @@ local handlers = {
     remall    = remall_roe,
     status    = show_status,
     help      = help,
+    mute      = function(v)
+        v = v and v:lower()
+        local cur = roe.settings.mute == true
+        if v == 'on' then cur = true elseif v == 'off' then cur = false else cur = not cur end
+        roe.settings.mute, MUTE.on = cur, cur
+        if cur then close_again() end
+        config.save()
+        MUTE.cmd = true
+        nprint(cur and 'Muted: no messages from the addon and no "do that again" box (replies to your commands still show). /roehelper mute off to undo.' or 'Unmuted.')
+    end,
+    info      = function(...)
+        local q = table.concat({ ... }, ' '):lower()
+        if q == '' then nprint('Usage: /roehelper info <id or part of a name>') return end
+        local found, id = {}, tonumber(q)
+        if id and roe_mapping[id] then found[1] = id
+        else
+            for k, v in pairs(roe_mapping) do
+                if type(k) == 'number' and type(v) == 'string' and v:lower():find(q, 1, true) then found[#found + 1] = k end
+            end
+            table.sort(found)
+        end
+        if #found == 0 then nprint('No RoE matches that.') return end
+        for i = 1, math.min(#found, 12) do
+            local k = found[i]
+            local r = roe_info[k]
+            local line = ('#%d  %s  [%s]'):format(k, roe_mapping[k], cat_of(k) or '?')
+            if r then
+                line = line .. ('  needs %d | %d sparks, %d exp%s%s%s'):format(r[1], r[2], r[3],
+                    r[4] > 0 and (', ' .. r[4] .. ' cp') or '', r[5] > 0 and (', ' .. r[5] .. ' accolades') or '', r[6] > 0 and (', ' .. r[6] .. ' plaudits') or '')
+            end
+            nprint(line)
+        end
+        if #found > 12 then nprint(('... and %d more, be more specific'):format(#found - 12)) end
+    end,
 }
 
 -- Ashita command event
+ashita.events.register('load', 'roe_mute_load', function() MUTE.on = roe.settings.mute == true end)
+
 ashita.events.register('command','roe_cmd',function(e)
     local a = e.command:args(); if #a == 0 or a[1]:lower() ~= '/roehelper' then return end
     e.blocked = true
     local sub = a[2] and a[2]:lower() or 'ui'   -- plain /roehelper opens the window; /roehelper help lists commands
-    if handlers[sub] then handlers[sub](table.unpack(a, 3))
-    else nprint(('unknown roe sub-command: %s'):format(sub)) end
+    if handlers[sub] then
+        MUTE.cmd = true
+        local ok, err = pcall(handlers[sub], table.unpack(a, 3))
+        MUTE.cmd = false
+        if not ok then error(err, 0) end
+    else MUTE.cmd = true nprint(('unknown roe sub-command: %s'):format(sub)) MUTE.cmd = false end
 end)
 
 
@@ -844,7 +985,7 @@ end)
 --------------------------------------------------------------------------------
 local imgui     = require('imgui')
 local theme     = require('theme')
-require('aurora')(theme)
+require('skins')(theme)             -- the looks (Modern, Aurora, Game, YunaUI, VenGo); the Look button is at the bottom left of each window
 theme.persist_scale('roehelper')
 local roe_zones = require('roe_zones')
 
@@ -859,6 +1000,16 @@ local ui = {
     clear_arm   = 0,           -- time until which "Remove ALL" is armed
     sel_key     = nil,         -- zone chosen in the conflict dropdown
     rep_buf     = { '' },
+    room_retry  = {},          -- ids that did not fit because the RoE list was full (id -> forced)
+    room_needed = false, room_t = nil, room_after = nil,
+    drop_added  = {},          -- ids added because of a monster drop (taken off again when you leave the zone)
+    drop_seen   = {}, drop_note = '', zone_t = -100,
+    auto_added  = {},          -- ids auto mode added this session (only those are taken off again)
+    auto_applied = nil,        -- the zone/day signature auto mode last applied
+    auto_pending = nil, auto_since = 0, auto_zone_changed = false, auto_note = '',
+    last_pkt    = 0,           -- last time a 0x111 RoE status packet arrived
+    size_req    = nil,         -- { w, h } to force once (switching between mini and full size)
+    full_size   = { 470, 640 },
     msg         = { text = '', t_end = 0, bad = false },
 }
 
@@ -975,6 +1126,12 @@ local function pending_adds()
     return n
 end
 
+local function pending_rems()
+    local n = 0
+    for _, q in ipairs(ui.queue) do if q.kind == 'rem' and roe.active[q.id] then n = n + 1 end end
+    return n
+end
+
 local function queued(kind, id)
     for _, q in ipairs(ui.queue) do
         if q.kind == kind and q.id == id then return true end
@@ -985,22 +1142,47 @@ end
 -- Queue adds. force = ignore the "already completed" flag (repeatable / daily RoEs);
 -- it can be true (all ids) or a table { [id] = true } (only those ids).
 -- Returns added count, then list of skip reasons.
+-- leveling milestone RoEs ("Level N <job>", "Achieve Level 99"): auto mode only turns them on when you are exactly one level below
+local function level_ready(id)
+    local ok, job, lvl = pcall(function()
+        local pl = AshitaCore:GetMemoryManager():GetPlayer()
+        return pl:GetMainJob(), pl:GetMainJobLevel()
+    end)
+    if not ok or not job or not lvl then return true end         -- level unknown: do not block
+    if id == 1045 then return lvl == 98 end
+    for j, list in pairs(require('roe_fights').level) do
+        for _, e in ipairs(list) do
+            if e[2] == id then return j == job and lvl == e[1] - 1 end
+        end
+    end
+    return true                                                   -- not a level RoE
+end
+
 local function queue_adds(ids, force)
     local function is_forced(id)
         return force == true or (type(force) == 'table' and force[id] == true)
     end
-    local free = roe.max_count - roe.active:length() - pending_adds()
+    local free = roe.max_count - (roe.active:length() - pending_rems()) - pending_adds()
     local added, skipped = 0, {}
+    if ui.auto_ctx then                                          -- auto mode only turns on the categories you allow
+        local keep = {}
+        for _, id in ipairs(ids) do if cat_allowed(id) and level_ready(id) then keep[#keep + 1] = id end end
+        ids = keep
+    end
     for _, id in ipairs(ids) do
-        local name = roe_mapping[id] or ('#' .. id)
+        local name = rn(id)
         if roe.active[id] or queued('add', id) then
             skipped[#skipped + 1] = name .. ' (already active)'
-        elseif roe.complete[id] and not is_forced(id) then
+        elseif completed(id) and not is_forced(id) then
             skipped[#skipped + 1] = name .. ' (completed)'
         elseif id >= 4008 and id <= 4021 then
             skipped[#skipped + 1] = name .. ' (automatic)'
         elseif added >= free then
             skipped[#skipped + 1] = name .. ' (no free slot)'
+            if roe.settings.auto then                                  -- auto mode: the list is full, make room and try again
+                ui.room_retry[id] = is_forced(id)
+                ui.room_needed = true
+            end
         else
             ui.queue[#ui.queue + 1] = { kind = 'add', id = id }
             added = added + 1
@@ -1028,18 +1210,21 @@ end
 local function pump_queue(now)
     if #ui.queue == 0 or now < ui.next_send then return end
     local q = table.remove(ui.queue, 1)
+    local listed = roe.settings.namelist ~= false
     if q.kind == 'add' then
         send_roe_packet(0x10C, q.id)
         roe.active[q.id] = 0                 -- optimistic; the server's 0x111 corrects it
+        if listed then nprint('Added: ' .. MUTE.c(rn(q.id))) end
     else
         send_roe_packet(0x10D, q.id)
         roe.active[q.id] = nil
+        if listed then nprint('Taken off: ' .. MUTE.c(rn(q.id))) end
     end
     ui.next_send = now + 0.6
 end
 
 -- zone plan: conflict + region + element stones ------------------------------------
-local function build_plan(zone_key)
+local function build_plan(zone_key, auto)
     local plan = {}
     local znorm = zone_key or current_zone()
     if znorm then
@@ -1047,12 +1232,12 @@ local function build_plan(zone_key)
             plan[#plan + 1] = { id = id, why = 'Combat (Wide Area)' }
         end
         local region = region_of_zone[znorm]
-        if region and region_roe_id[region] then
+        if region and region_roe_id[region] and not auto then
             plan[#plan + 1] = { id = region_roe_id[region], why = 'Combat (Region)' }
         end
     end
     local day_el = day_element()
-    local weather_el = weather_info()
+    local weather_el = (not auto) and weather_info() or nil      -- auto mode goes by the day only
     local seen = {}
     for _, el in ipairs({ day_el, weather_el }) do
         if el and not seen[el] then
@@ -1093,6 +1278,157 @@ local function remove_all()
     end
     say(('Remove all: %d objectives queued for removal'):format(n), false)
 end
+
+-- clear buttons ----------------------------------------------------------------------
+local CRYSTAL_SET = {}
+for _, id in pairs(roe_zones.CRYSTALS) do CRYSTAL_SET[id] = true end
+
+local function name_starts(id, prefix)
+    local name = roe_mapping[id]
+    return type(name) == 'string' and name:find('^' .. prefix) ~= nil
+end
+local function is_spoils(id) return name_starts(id, 'Spoils') end         -- every "Spoils (...)" RoE: crystals, geodes, -ites, drops, chips, Unity ones
+local function is_conflict(id) return name_starts(id, 'Conflict:') end
+
+local function is_zone_roe(id)
+    local name = roe_mapping[id]
+    return type(name) == 'string' and (name:find('^Conflict:') ~= nil or name:find('^Region:') ~= nil)
+end
+
+local function clear_where(label, pred)
+    local n = 0
+    for id in pairs(roe.active) do
+        if type(id) == 'number' and not (id >= 4008 and id <= 4021) and pred(id) then
+            if queue_rem(id) then n = n + 1 end
+        end
+    end
+    say(('%s: %d queued for removal'):format(label, n), false)
+end
+local function clear_zone_roes() clear_where('Clear zone RoEs', is_zone_roe) end
+local function clear_conflicts() clear_where('Clear conflict RoEs', is_conflict) end
+local function clear_crystals()  clear_where('Clear crystals', function(id) return CRYSTAL_SET[id] end) end
+local function clear_spoils()    clear_where('Clear spoils', is_spoils) end
+
+-- what auto mode may take off ------------------------------------------------------------
+-- Only when more than 29 RoEs are active, and only: zone RoEs (Conflict / Region) of a zone you are not in, and the crystal /
+-- geode / -ite stone RoEs of an element that is not today's. Never a RoE whose requirement is higher than 10 (e.g. 20 kills).
+local ROE_GOALS = require('roe_goals')
+local ELEMENT_OF = {}
+for _, tbl in ipairs({ roe_zones.CRYSTALS, roe_zones.GEODES, roe_zones.ITES }) do
+    for el, id in pairs(tbl) do ELEMENT_OF[id] = el end
+end
+
+-- room = the list was full when something had to be added (that is proof enough that it is full)
+local function auto_removable(id, room)
+    if ROE_GOALS[id] then return false end
+    if not room and roe.active:length() - pending_rems() <= 29 then return false end
+    local el = ELEMENT_OF[id]
+    if el then return el ~= day_element() end
+    if is_zone_roe(id) then
+        local keep = {}
+        for _, p in ipairs(build_plan(nil, true)) do keep[p.id] = true end
+        local z = current_zone()
+        local region = z and region_of_zone[z]
+        if region and region_roe_id[region] then keep[region_roe_id[region]] = true end
+        return not keep[id]
+    end
+    if is_spoils(id) then return true end                         -- monster-drop Spoils (rabbit hide, ...), chips, Unity spoils
+    return false
+end
+
+local function auto_rem(id)
+    if roe.active[id] and auto_removable(id) then return queue_rem(id) end
+    return false
+end
+
+-- auto mode ---------------------------------------------------------------------------
+-- Reads your zone and the day. Once they have been the same for a few seconds (and the RoE list has arrived after a zone
+-- change) it takes off the zone / day RoEs it added earlier that no longer fit and adds this zone's Conflict RoEs and
+-- today's geode and -ite stone. Anything you added yourself is left alone.
+local function auto_signature()
+    local zkey = current_zone()
+    if not zkey then return nil end
+    local el = day_element()
+    return zkey .. '|' .. tostring(el), zkey
+end
+
+local function auto_apply()
+    local plan = build_plan(nil, true)
+    local want, ids, forced = {}, {}, {}
+    for _, p in ipairs(plan) do
+        want[p.id] = true
+        ids[#ids + 1] = p.id
+        if p.force then forced[p.id] = true end
+    end
+    local gone = 0
+    if ui.auto_zone_changed then                                       -- you left the zone: its zone RoEs and drop RoEs go
+        for id in pairs(roe.active) do
+            if type(id) == 'number' and not want[id] and is_zone_roe(id) and not ui.auto_added[id] then
+                if auto_rem(id) then gone = gone + 1 end
+            end
+        end
+        for id in pairs(ui.drop_added) do
+            if auto_rem(id) then gone = gone + 1 end
+            ui.drop_added[id] = nil
+        end
+    end
+    for id in pairs(ui.auto_added) do
+        if not want[id] then
+            if auto_rem(id) then gone = gone + 1 end
+            ui.auto_added[id] = nil
+        end
+    end
+    local added, skipped = queue_adds(ids, forced)
+    for _, id in ipairs(ids) do
+        if queued('add', id) then ui.auto_added[id] = true end
+    end
+    local _, zname = current_zone()
+    local el = day_element()
+    ui.auto_note = ('%s / %s day: %d added%s%s'):format(zname, tostring(el), added, (gone > 0) and (', ' .. gone .. ' old removed') or '', (#skipped > 0) and (', ' .. #skipped .. ' skipped') or '')
+    say('Auto: ' .. ui.auto_note, false)
+end
+
+local function auto_tick(now)
+    if not roe.settings.auto then return end
+    if ui.auto_next and now < ui.auto_next then return end
+    ui.auto_next = now + 1
+    local sig, zkey = auto_signature()
+    if not sig then return end
+    if sig ~= ui.auto_pending then
+        local old = ui.auto_pending
+        ui.auto_zone_changed = (old ~= nil) and (old:match('^[^|]*') ~= zkey)
+        ui.auto_pending, ui.auto_since = sig, now
+    end
+    if sig == ui.auto_applied then return end
+    if not roe.known or #ui.queue > 0 then return end
+    local waited = now - ui.auto_since
+    if waited < 3 then return end
+    if ui.auto_zone_changed and ui.last_pkt < ui.auto_since and waited < 10 then return end   -- wait for the new zone's RoE list
+    ui.auto_applied = sig
+    auto_apply()
+end
+
+local function set_auto(on)
+    roe.settings.auto = on and true or false
+    config.save()
+    ui.auto_applied, ui.auto_pending = nil, nil
+    say(on and 'Auto mode on: it adds this zone\'s Conflict RoE and today\'s geode and -ite stone when the zone or the day changes. It also asks you to talk to an NPC again when its RoE was off.' or 'Auto mode off.', false)
+end
+
+local function set_mini(on, cur_w, cur_h)
+    roe.settings.mini = on and true or false
+    config.save()
+    if on then
+        if cur_w and cur_h then ui.full_size = { cur_w, cur_h } end
+        ui.size_req = { 460, 290 }
+    else
+        ui.size_req = { ui.full_size[1], ui.full_size[2] }
+    end
+end
+
+ashita.events.register('packet_in', 'roe_auto_pkt', function(e)
+    if e.id == 0x111 then ui.last_pkt = os.clock() end
+end)
 
 -- repeatables -----------------------------------------------------------------------
 local function repeatables()
@@ -1158,6 +1494,83 @@ end
 
 -- command: /roehelper ui | /roehelper zone | /roehelper repeat <add|rem|list> ---------------------------
 handlers.ui   = function() ui.visible = not ui.visible; ui.open[1] = true end
+handlers.button = function(v)                      -- /roehelper button [on|off|reset]
+    v = v and v:lower()
+    if not ui.btn then return end
+    if v == 'on' then ui.btn:set_enabled(true) ui.visible = false nprint('Button on: the window opens from the small button.')
+    elseif v == 'off' then ui.btn:set_enabled(false) ui.visible = true ui.open[1] = true nprint('Button off: the plain window.')
+    elseif v == 'reset' then ui.btn:reset() nprint('The button is back in its default place.')
+    else nprint('Usage: /roehelper button on | off | reset   (now: ' .. (ui.btn.enabled and 'on' or 'off') .. ')') end
+end
+handlers.auto = function(v)
+    v = v and v:lower()
+    if v == 'on' then set_auto(true) elseif v == 'off' then set_auto(false) else set_auto(not roe.settings.auto) end
+end
+handlers.mini = function() set_mini(not roe.settings.mini) end
+local set_beginner, LEVEL_SYNC_BUFF = nil, 269              -- defined further down (the level sync and beginner mode code)
+local function flag_cmd(key, label)
+    return function(v)
+        v = v and v:lower()
+        local cur = roe.settings[key] ~= false
+        if v == 'on' then cur = true elseif v == 'off' then cur = false else cur = not cur end
+        roe.settings[key] = cur
+        config.save()
+        say(label .. (cur and ' on.' or ' off.'), false)
+    end
+end
+handlers.autodrops = flag_cmd('drops', 'Auto mode: Spoils RoEs from drops')
+handlers.leveljobclean = flag_cmd('leveljobclean', 'Auto mode: level milestone RoEs of another job come off when you change job')
+handlers.stoneclean = flag_cmd('stoneclean', 'Auto mode: geode / -ite stones of a day that is over come off')
+handlers.namelist = flag_cmd('namelist', 'Chat line for every RoE added or taken off')
+handlers.namecolor = function(v)
+    if v == 'test' then
+        for base = 1, 250, 10 do
+            local line = {}
+            for n = base, math.min(base + 9, 255) do line[#line + 1] = string.char(0x1E, n) .. ('%3d'):format(n) .. string.char(0x1E, 106) end
+            nprint(table.concat(line, ' '))
+        end
+        nprint('Pick the orange one: /roehelper namecolor <number>')
+        return
+    end
+    local n = tonumber(v)
+    if n and n >= 1 and n <= 255 then
+        roe.settings.namecolor = math.floor(n)
+        say(('RoE name colour: %s'):format(MUTE.c('this is the colour (' .. math.floor(n) .. ')')), false)
+    else
+        say('Usage: /roehelper namecolor <1-255>  (or: namecolor test, to see the colours)', true)
+    end
+end
+handlers.autofight = flag_cmd('fight', 'Auto mode: RoEs that match the monster you are fighting')
+handlers.spoiloffer = flag_cmd('spoiloffer', 'Spoils offer window')
+handlers.autosyncwin = flag_cmd('syncwin', 'The Level Sync RoE window')
+handlers.beginner = function(v)
+    v = v and v:lower()
+    if v == 'on' then set_beginner(true) elseif v == 'off' then set_beginner(false) else set_beginner(not roe.settings.beginner) end
+end
+handlers.cats = function() ui.cats_win.open[1] = not ui.cats_win.open[1] end
+handlers.cat = function(...)                      -- /roehelper cat <Top/Sub> on|off
+    local a = { ... }
+    local v = a[#a] and a[#a]:lower()
+    if #a < 2 or (v ~= 'on' and v ~= 'off') then nprint('usage: /roehelper cat <Top/Sub> on|off   (/roehelper cats lists them)') return end
+    local name = table.concat(a, ' ', 1, #a - 1):lower()
+    roe.settings.cats_off = roe.settings.cats_off or T{}
+    local hit
+    for _, c in ipairs(cats.list) do if c:lower() == name then hit = c end end
+    if not hit then nprint('unknown category: ' .. name) return end
+    roe.settings.cats_off[hit] = (v == 'off') and true or nil
+    config.save()
+    say(('Category %s: %s'):format(hit, v), false)
+end
+handlers.sync = function() ui.sync_win.open[1] = not ui.sync_win.open[1] end
+handlers.syncid = function(v)
+    local n = tonumber(v)
+    if n and n > 0 and n < 1024 then LEVEL_SYNC_BUFF = math.floor(n) say('Level Sync status id = ' .. LEVEL_SYNC_BUFF .. ' (this session).', false)
+    else say('Usage: /roehelper syncid <status id>   (now ' .. LEVEL_SYNC_BUFF .. ')', true) end
+end
+handlers.clearzone     = function() clear_zone_roes() end
+handlers.clearconflicts = function() clear_conflicts() end
+handlers.clearcrystals = function() clear_crystals() end
+handlers.clearspoils   = function() clear_spoils() end
 handlers.zone = function(...)
     local name = table.concat({ ... }, ' ')
     if name == '' then add_zone_roes() return end
@@ -1174,6 +1587,531 @@ handlers['repeat'] = function(action, arg)
     else
         eprint('usage: /roehelper repeat add <id or name> | rem <id> | list')
     end
+end
+
+
+-- auto mode extras ---------------------------------------------------------------------
+-- 1. drops: an item that lands in the treasure pool (packet 0x0D2, the way XIUI's notifications read it) is looked up in the
+--    "Spoils (<item>)" RoEs; a match is turned on, so the next kills count it. The drop that triggered it is not counted.
+-- 2. no room: when a RoE could not be added because the list is full, the geode / -ite stone RoEs that do not match today are
+--    taken off, then the add is tried again.
+
+local function item_key(s) return ((s or ''):lower():gsub('[^%w]', '')) end
+
+local spoil_by_item = {}
+for id, name in pairs(roe_mapping) do
+    if type(name) == 'string' and not name:find('%(UC%)') then
+        local item = name:match('^Spoils %((.-)%)$')
+        if item then
+            local k = item_key(item)
+            spoil_by_item[k] = spoil_by_item[k] or {}
+            table.insert(spoil_by_item[k], id)
+        end
+    end
+end
+for _, list in pairs(spoil_by_item) do table.sort(list) end
+
+local ELEMENT_STONES = {}
+for _, tbl in ipairs({ roe_zones.GEODES, roe_zones.ITES }) do
+    for el, id in pairs(tbl) do ELEMENT_STONES[id] = el end
+end
+
+local function repeatable_spoil(id)
+    return repeat_has(id) or CRYSTAL_SET[id] or ELEMENT_STONES[id] ~= nil
+end
+
+local function drop_seen(item_id, item_name)
+    local ids = spoil_by_item[item_key(item_name)]
+    if not ids then return end
+    if not (roe.settings.auto and roe.settings.drops ~= false) then ui.spoil.offer(item_name, ids) return end      -- no auto mode: the offer window asks
+    local want, forced = {}, {}
+    for _, id in ipairs(ids) do
+        if not roe.active[id] and not queued('add', id) and not roe.settings.blacklist[id] then
+            want[#want + 1] = id
+            if repeatable_spoil(id) then forced[id] = true end
+        end
+    end
+    if #want == 0 then
+        ui.drop_note = ('%s dropped: its Spoils RoE is already on.'):format(item_name)
+        return
+    end
+    local added, skipped = queue_adds(want, forced)
+    for _, id in ipairs(want) do
+        if queued('add', id) then ui.drop_added[id] = true end
+    end
+    ui.drop_note = ('%s dropped: %d Spoils RoE queued%s'):format(item_name, added, (#skipped > 0) and (' (' .. skipped[1] .. ')') or '')
+    say('Auto: ' .. ui.drop_note, false)
+end
+
+ashita.events.register('packet_in', 'roe_drops', function(e)
+    if e.id == 0x00A then ui.zone_t = os.clock() return end                  -- zoning: the pool is re-sent, ignore that
+    if e.id ~= 0x0D2 then return end
+    if not (roe.settings.auto and roe.settings.drops ~= false) and (roe.settings.spoiloffer == false or roe.settings.mute) then return end
+    local now = os.clock()
+    if now - ui.zone_t < 6 then return end
+    pcall(function()
+        local item_id = struct.unpack('H', e.data, 0x10 + 1)
+        local slot = struct.unpack('B', e.data, 0x14 + 1)
+        if not item_id or item_id == 0 or item_id == 0xFFFF or not slot or slot >= 10 then return end
+        local key = slot .. ':' .. item_id
+        if ui.drop_seen[key] and now - ui.drop_seen[key] < 30 then return end   -- the same pool entry sent again
+        ui.drop_seen[key] = now
+        local item = AshitaCore:GetResourceManager():GetItemById(item_id)
+        local name = item and item.Name and item.Name[1]
+        if name and name ~= '' then
+            local nk = 'n:' .. item_key(name)
+            if ui.drop_seen[nk] and now - ui.drop_seen[nk] < 20 then return end
+            ui.drop_seen[nk] = now
+            drop_seen(item_id, name)
+        end
+    end)
+end)
+
+-- fallback: the chat lines for a drop ("You find a bat wing on the Giant Bat." / "You obtain a bat wing." / "<name> obtains a bat wing.").
+-- It works even when the pool packet is not read the way the code expects. The same item is only handled once per 20 seconds.
+ashita.events.register('text_in', 'roe_drops_text', function(e)
+    if not (roe.settings.auto and roe.settings.drops ~= false) and (roe.settings.spoiloffer == false or roe.settings.mute) then return end
+    if os.clock() - ui.zone_t < 6 then return end
+    local msg = (e.message or ''):gsub('\30.', ''):gsub('\31.', ''):gsub('[%c\127-\255]', '')
+    local item = msg:match('^You find an? (.-) on ') or msg:match('^You obtain an? (.-)%.$') or msg:match('^%S+ obtains an? (.-)%.$')
+    if not item or item == '' then return end
+    item = item:gsub('^the ', '')
+    local now = os.clock()
+    local nk = 'n:' .. item_key(item)
+    if ui.drop_seen[nk] and now - ui.drop_seen[nk] < 20 then return end
+    if not spoil_by_item[item_key(item)] then return end
+    ui.drop_seen[nk] = now
+    pcall(drop_seen, nil, item)
+end)
+
+local function extras_tick(now)
+    if not roe.settings.auto or not roe.known then return end
+    if ui.x_next and now < ui.x_next then return end
+    ui.x_next = now + 1
+
+    -- the day changed (or the addon just started): take off the geode / -ite stone RoEs of every element that is not today's,
+    -- also the ones you added yourself. One that is nearly done (80%+) stays so its kills are not lost. Once per day change.
+    if roe.settings.stoneclean ~= false and #ui.queue == 0 then
+        local el = day_element()
+        if ui.stone_day ~= el then
+            ui.stone_day = el
+            local n, kept = 0, 0
+            for id, prog in pairs(roe.active) do
+                if type(id) == 'number' and ELEMENT_OF[id] and not CRYSTAL_SET[id] and ELEMENT_OF[id] ~= el and not ROE_GOALS[id] then
+                    if type(prog) == 'number' and prog >= 80 then kept = kept + 1
+                    elseif queue_rem(id) then n = n + 1 end
+                end
+            end
+            if n > 0 or kept > 0 then
+                say(('Auto: the day is %s - %d geode / -ite stone RoE taken off%s.'):format(tostring(el), n, kept > 0 and (', %d nearly done kept'):format(kept) or ''), false)
+            end
+        end
+    end
+
+    -- you changed job: take off the "Level N <job>" milestone RoEs of the other jobs (also ones you added yourself;
+    -- one at 80%+ stays). Once per job change / at startup.
+    if roe.settings.leveljobclean ~= false and #ui.queue == 0 then
+        local ok, job = pcall(function() return AshitaCore:GetMemoryManager():GetPlayer():GetMainJob() end)
+        if ok and job and job > 0 and ui.lvl_job ~= job then
+            ui.lvl_job = job
+            local n, kept = 0, 0
+            for j, list in pairs(require('roe_fights').level) do
+                if j ~= job then
+                    for _, e in ipairs(list) do
+                        local prog = roe.active[e[2]]
+                        if prog ~= nil and not ROE_GOALS[e[2]] then
+                            if type(prog) == 'number' and prog >= 80 then kept = kept + 1
+                            elseif queue_rem(e[2]) then n = n + 1 end
+                        end
+                    end
+                end
+            end
+            if n > 0 or kept > 0 then
+                say(('Auto: job changed - %d level milestone RoE of other jobs taken off%s.'):format(n, kept > 0 and (', %d nearly done kept'):format(kept) or ''), false)
+            end
+        end
+    end
+
+    -- no room: free the off-day geode / -ite stone RoEs, then retry
+    if ui.room_needed and #ui.queue == 0 and (not ui.room_t or now - ui.room_t > 20) then
+        ui.room_t, ui.room_needed = now, false
+        local need = 0
+        for _ in pairs(ui.room_retry) do need = need + 1 end
+        local cand = {}
+        for id in pairs(roe.active) do
+            if type(id) == 'number' and auto_removable(id, true) then cand[#cand + 1] = id end
+        end
+        local function rank(id) return ELEMENT_OF[id] and 1 or (is_zone_roe(id) and 2 or 3) end   -- off-day stones, other-zone RoEs, then spoils
+        table.sort(cand, function(x, y) local a, b = rank(x), rank(y) if a ~= b then return a < b end return x < y end)
+        local n = 0
+        for _, id in ipairs(cand) do
+            if n >= math.max(need, 1) then break end
+            if queue_rem(id) then n = n + 1 end
+        end
+        if n > 0 then
+            ui.room_after = now + 2
+            say(('Auto: the RoE list is full: %d RoE (off-day stone, other zone or Spoils) are being taken off.'):format(n), false)
+        else
+            ui.room_retry = {}
+            say('Auto: the RoE list is full and nothing may be taken off (only off-day stones and crystals, other-zone RoEs and monster Spoils with a requirement of 10 or less).', true)
+        end
+    end
+    if ui.room_after and #ui.queue == 0 and now >= ui.room_after then
+        ui.room_after = nil
+        local ids, forced = {}, {}
+        for id, f in pairs(ui.room_retry) do ids[#ids + 1] = id if f then forced[id] = true end end
+        ui.room_retry = {}
+        table.sort(ids)
+        if #ids > 0 then
+            local added, skipped = queue_adds(ids, forced)
+            for _, id in ipairs(ids) do
+                if queued('add', id) and spoil_by_item and is_spoils(id) and not ELEMENT_STONES[id] then ui.drop_added[id] = true end
+            end
+            say(('Auto: tried again after making room: %d queued'):format(added), false)
+        end
+    end
+
+end
+
+
+-- fight: turn on the RoEs that match the monster you are fighting -------------------
+-- Subjugation / named-monster RoEs (matched by the monster's server id or name), the generic "Vanquish" ones, the next
+-- "Level N <job>" RoE for your current job and the RoE of your current nation / Zilart / CoP mission.
+-- It only reads the target, the same way the target bar does, and sends the normal accept packet.
+local fights = require('roe_fights')
+local FIGHT_REPEAT = {}
+for _, id in ipairs(fights.repeatable) do FIGHT_REPEAT[id] = true end
+fights.named = {}                                                  -- the Subjugation / named-monster RoEs: only on while that monster is the <bt>
+for _, tbl in ipairs({ fights.mob_id, fights.mob_name }) do
+    for _, list in pairs(tbl) do for _, id in ipairs(list) do fights.named[id] = true end end
+end
+ui.fight = { next = 0, mob = nil, added = {}, tried = {}, off_since = nil, note = '', mission = {}, away = {} }
+
+ashita.events.register('packet_in', 'roe_mission', function(e)
+    if e.id ~= 0x056 or #e.data < 0x2A then return end
+    -- current missions (LandSandBoat GP_SERV_COMMAND_MISSION): Nation @0x04, NationMission @0x08, RotZ @0x0C, CoP @0x10, 0xFFFF marker near 0x24
+    pcall(function()
+        local nat = struct.unpack('I', e.data, 5)
+        local m1, m2 = struct.unpack('H', e.data, 0x25), struct.unpack('H', e.data, 0x29)
+        if nat > 2 or not (m1 == 0xFFFF or m2 == 0xFFFF) then return end
+        ui.fight.mission = { [nat] = struct.unpack('I', e.data, 9), [3] = struct.unpack('I', e.data, 13), [6] = struct.unpack('I', e.data, 17) }
+    end)
+end)
+
+-- the monster you are fighting: engaged, target is a monster, alive. Returns server id, name or nil
+local function fight_target()
+    local ok, sid, name = pcall(function()
+        local mm = AshitaCore:GetMemoryManager()
+        local pidx = mm:GetParty():GetMemberTargetIndex(0)
+        local ent = mm:GetEntity()
+        if not pidx or pidx < 1 or pidx > 0x8FF or ent:GetStatus(pidx) ~= 1 then return nil end   -- not engaged
+        local ti = mm:GetTarget():GetTargetIndex(0)
+        if not ti or ti < 1 or ti > 0x8FF then return nil end                                    -- never read past the entity table
+        local id = ent:GetServerId(ti)
+        if not id or id < 0x01000000 or id >= 0x02000000 then return nil end                      -- monsters only
+        if (ent:GetHPPercent(ti) or 0) <= 0 then return nil end
+        return id, ent:GetName(ti)
+    end)
+    if ok then return sid, name end
+    return nil
+end
+
+local function fight_wanted(sid, name)
+    local want, forced, have = {}, {}, {}
+    local function add(id)
+        if not have[id] then have[id] = true want[#want + 1] = id end
+        if FIGHT_REPEAT[id] then forced[id] = true end
+    end
+    for _, id in ipairs(fights.mob_id[sid] or {}) do add(id) end
+    for _, id in ipairs(fights.mob_name[(name or ''):lower()] or {}) do add(id) end
+    for _, id in ipairs(fights.generic) do add(id) end
+    -- level: the next unreached "Level N <job>" RoE of the job you are on, but only once you are one level below it
+    local ok, job, lvl = pcall(function()
+        local pl = AshitaCore:GetMemoryManager():GetPlayer()
+        return pl:GetMainJob(), pl:GetMainJobLevel()
+    end)
+    if ok and job and fights.level[job] then
+        for _, e in ipairs(fights.level[job]) do
+            if e[1] > lvl then                                        -- only on the level before it: it can be reached by this fight
+                if e[1] - lvl <= 1 then add(e[2]) end
+                break
+            end
+        end
+    end
+    -- mission: the RoE of the mission you are on now
+    for log, cur in pairs(ui.fight.mission) do
+        if log <= 2 or cur > 0 then                                  -- Zilart / CoP: 0 can also mean "not started"
+        local ids = fights.mission[log] and fights.mission[log][cur]
+        for _, id in ipairs(ids or {}) do add(id) end
+        end
+    end
+    return want, forced
+end
+
+local function fight_tick(now)
+    local f = ui.fight
+    if not roe.settings.auto or roe.settings.fight == false or not roe.known then return end
+    if now < f.next then return end
+    f.next = now + 1
+    local sid, name = fight_target()
+
+    -- a Subjugation / named-monster RoE stays on only while that monster is your <bt>: 10 s after it is not any more
+    -- (you switched target, it died, you disengaged) it is taken off
+    do
+        local here = {}
+        if sid then
+            for _, id in ipairs(fights.mob_id[sid] or {}) do here[id] = true end
+            for _, id in ipairs(fights.mob_name[(name or ''):lower()] or {}) do here[id] = true end
+        end
+        local gone = {}
+        for id in pairs(f.added) do
+            if fights.named[id] then
+                if here[id] then f.away[id] = nil
+                else
+                    f.away[id] = f.away[id] or now
+                    if now - f.away[id] > 10 then gone[#gone + 1] = id end
+                end
+            end
+        end
+        if #gone > 0 and #ui.queue == 0 then
+            for _, id in ipairs(gone) do
+                if auto_rem(id) then say(('Auto: %s is not your target any more - taken off.'):format(MUTE.c(roe_mapping[id] or ('#' .. id))), false) end
+                f.added[id], f.away[id] = nil, nil
+            end
+        end
+    end
+
+    if not sid then
+        f.mob = nil
+        -- you stopped fighting: take off what the fight added (after a pause so a quick re-target keeps it)
+        if next(f.added) then
+            f.off_since = f.off_since or now
+            if now - f.off_since > 90 and #ui.queue == 0 then
+                local n = 0
+                for id in pairs(f.added) do
+                    if auto_rem(id) then n = n + 1 end
+                    f.added[id] = nil
+                end
+                f.off_since = nil
+                if n > 0 then say(('Auto: fight over - %d RoE taken off.'):format(n), false) end
+            end
+        end
+        return
+    end
+    f.off_since = nil
+    if #ui.queue > 0 then return end
+    local key = sid
+    if f.mob == key then return end                                    -- already handled this monster
+    f.mob = key
+    local want, forced = fight_wanted(sid, name)
+    local ids = {}
+    for _, id in ipairs(want) do
+        if not roe.active[id] and not queued('add', id) and not roe.settings.blacklist[id]
+           and not (f.tried[id] and now - f.tried[id] < 120) then
+            ids[#ids + 1] = id
+        end
+    end
+    if #ids == 0 then return end
+    local added, skipped = queue_adds(ids, forced)
+    local names = {}
+    for _, id in ipairs(ids) do
+        f.tried[id] = now
+        if queued('add', id) then
+            f.added[id] = true
+            names[#names + 1] = rn(id)
+        end
+    end
+    f.note = ('%s: %d RoE on (%s)'):format(name or 'monster', added, table.concat(names, ', '))
+    if added > 0 then say('Auto: ' .. f.note, false) end
+end
+
+
+-- spoil offer: the monster you fight has a Spoils RoE -------------------------------------
+-- The <bt>'s name is read when you engage. If a word in it matches the item of a "Spoils (...)" RoE (Giant Bat -> Bat Wing), a
+-- window offers to turn that RoE on. An item in the treasure pool (Bat Wing, Zinc Ore...) with a Spoils RoE that is not on gets the
+-- same offer. Works with or without auto mode (with auto mode + Drops on, drops are turned on by themselves). /roehelper spoiloffer [on|off]
+ui.spoil = { open = { false }, name = '', list = {}, t = 0, next = 0, last_sid = nil, ignore = {}, note = '' }
+do
+    local SP = ui.spoil
+    local STOP = {}                                         -- words that say nothing about the monster
+    for w in ('giant great greater lesser wild killer king queen old young small big little black white red blue green yellow golden silver iron steel mountain forest hill swamp desert lord dark light fire ice wind earth water lightning thunder ancient mad rotten stone snow ore'):gmatch('%a+') do STOP[w] = true end
+    local ALIAS = { bee = { 'honey', 'beehive' }, sheep = { 'sheepskin' }, funguar = { 'sleepshroom', 'woozyshroom' }, mushroom = { 'sleepshroom', 'woozyshroom' } }
+    local function singular(w)
+        if #w > 4 and w:sub(-3) == 'ies' then return w:sub(1, -4) .. 'y' end
+        if #w > 3 and w:sub(-1) == 's' and w:sub(-2) ~= 'ss' then return w:sub(1, -2) end
+        return w
+    end
+    local function words(str)
+        local t = {}
+        for w in str:lower():gmatch('%a+') do t[#t + 1] = singular(w) end
+        return t
+    end
+    local items, freq = {}, {}
+    for id, name in pairs(roe_mapping) do
+        if type(name) == 'string' and not name:find('%(UC%)') and not CRYSTAL_SET[id] and not ELEMENT_STONES[id] then
+            local item = name:match('^Spoils %((.-)%)$')
+            if item then
+                local ws, seen = words(item), {}
+                items[#items + 1] = { id = id, item = item, words = ws }
+                for _, w in ipairs(ws) do if not seen[w] then seen[w] = true freq[w] = (freq[w] or 0) + 1 end end
+            end
+        end
+    end
+    table.sort(items, function(a, b) return a.id < b.id end)
+
+    -- the Spoils RoEs whose item shares a word with the monster's name, best match first
+    SP.matches = function(name)
+        local mw, out = words(name or ''), {}
+        for _, it in ipairs(items) do
+            local score = 0
+            for _, w in ipairs(mw) do
+                if #w >= 3 and not STOP[w] then
+                    local forms, hit = { w }, false
+                    for _, a in ipairs(ALIAS[w] or {}) do forms[#forms + 1] = a end
+                    for _, f in ipairs(forms) do
+                        for _, iw in ipairs(it.words) do
+                            if not STOP[iw] and (freq[iw] or 0) <= 4 and (iw == f or (#f >= 4 and iw:sub(1, #f) == f)) then hit = true end
+                        end
+                    end
+                    if hit then score = score + 1 end
+                end
+            end
+            if score > 0 then out[#out + 1] = { id = it.id, item = it.item, score = score } end
+        end
+        table.sort(out, function(a, b) if a.score ~= b.score then return a.score > b.score end return a.id < b.id end)
+        return out
+    end
+
+    SP.add = function(ids)
+        local forced, list = {}, {}
+        for _, e in ipairs(SP.list) do
+            for _, id in ipairs(ids) do if e.id == id then list[#list + 1] = id forced[id] = e.forced end end
+        end
+        local added, skipped = queue_adds(list, forced)
+        SP.note = (added > 0) and ('Turned on: %d RoE.'):format(added) or (skipped[1] or 'Nothing to add.')
+    end
+
+    -- an item in the treasure pool has a Spoils RoE that is not on yet (not used when auto mode turns drops on by itself)
+    SP.offer = function(item_name, ids)
+        if roe.settings.spoiloffer == false or roe.settings.mute then return end
+        local list = {}
+        for _, id in ipairs(ids) do
+            if not CRYSTAL_SET[id] and not ELEMENT_STONES[id] and not roe.active[id] and not queued('add', id) and not roe.settings.blacklist[id] then
+                local forced = (FIGHT_REPEAT[id] or repeatable_spoil(id)) and true or false
+                if forced or not completed(id) then list[#list + 1] = { id = id, item = item_name, forced = forced } end
+            end
+        end
+        if #list == 0 then return end
+        local key = 'item:' .. item_name:lower()
+        if SP.ignore[key] then return end
+        SP.list, SP.name, SP.key, SP.t, SP.note = list, item_name .. ' (treasure pool)', key, os.clock(), ''
+        SP.open[1] = true
+    end
+
+    SP.tick = function(now)
+        if roe.settings.spoiloffer == false or roe.settings.mute or not roe.known then return end
+        if SP.open[1] and now - SP.t > 120 then SP.open[1] = false end
+        if now < SP.next then return end
+        SP.next = now + 1
+        local sid, name = fight_target()
+        if not sid then SP.last_sid = nil return end
+        if SP.last_sid == sid then return end                          -- this monster was handled
+        SP.last_sid = sid
+        local key = (name or ''):lower()
+        if key == '' or SP.ignore[key] then return end
+        local list = {}
+        for _, h in ipairs(SP.matches(name)) do
+            local id = h.id
+            if not roe.active[id] and not queued('add', id) and not roe.settings.blacklist[id] then
+                local forced = (FIGHT_REPEAT[id] or repeatable_spoil(id)) and true or false
+                if forced or not completed(id) then list[#list + 1] = { id = id, item = h.item, forced = forced } end
+            end
+        end
+        if #list == 0 then return end
+        SP.list, SP.name, SP.key, SP.t, SP.note = list, name, key, now, ''
+        SP.open[1] = true
+    end
+
+    SP.draw = function()
+        if not SP.open[1] then return end
+        imgui.SetNextWindowPos({ 640, 300 }, ImGuiCond_FirstUseEver)
+        imgui.SetNextWindowSize({ 420, 220 }, ImGuiCond_FirstUseEver)
+        if not theme.begin('RoE Helper - Spoils', SP.open) then imgui.End() return end
+        theme.header(SP.open, 'SPOILS', 'OFFER', 'RoE for this monster')
+        imgui.TextColored(COL_GOOD, ('%s: Spoils RoE found.'):format(SP.name))
+        imgui.TextColored(COL_DIM, 'Turn it on so the drops count?')
+        local open_ones = {}
+        for _, e in ipairs(SP.list) do
+            local on = roe.active[e.id] or queued('add', e.id)
+            imgui.Text(('%s'):format(rn(e.id)))
+            imgui.SameLine()
+            if on then
+                imgui.TextColored(COL_DIM, '(on)')
+            else
+                open_ones[#open_ones + 1] = e.id
+                if theme.accent('Add##sp' .. e.id, nil, true) then SP.add({ e.id }) end
+            end
+        end
+        if #open_ones > 1 and theme.accent('Add all##sp_all') then SP.add(open_ones) end
+        if #open_ones > 1 then imgui.SameLine() end
+        if theme.accent('Not now##sp_no') then SP.open[1] = false end
+        imgui.SameLine()
+        if theme.danger('Never for this one##sp_never') then SP.ignore[SP.key or ''] = true SP.open[1] = false end
+        if SP.note ~= '' then imgui.TextColored(COL_DIM, SP.note) end
+        theme.finish()
+    end
+end
+
+-- do that again: you talked to an NPC whose RoE was not on ------------------------------
+-- The game counts the RoE when you talk to the NPC (guild masters, A.M.A.N. Liaison, Unity Concord, Home Points...). If the RoE was
+-- off, it is turned on now and a box asks you to talk to the NPC again.
+local npc_roes = require('roe_npcs')
+ui.again = { open = { false }, npc = '', ids = {}, key = nil, t = 0 }
+close_again = function() ui.again.open[1] = false end
+
+local function npc_key(s) return ((s or ''):lower():gsub('[^%w]', '')) end
+
+local function again_close() ui.again.open[1] = false ui.again.ids = {} ui.again.key = nil end
+
+ashita.events.register('packet_out', 'roe_again', function(e)
+    if e.id ~= 0x01A or not roe.settings.auto or not roe.known then return end
+    if not completed(1) then return end                                                       -- not before First Step Forward is done
+    pcall(function()
+        local idx = struct.unpack('H', e.data, 0x08 + 1)
+        local cat = struct.unpack('H', e.data, 0x0A + 1)
+        if cat ~= 0 or not idx or idx < 1 or idx >= 0x400 then return end                      -- talking to an NPC only; never read past the table
+        local name = AshitaCore:GetMemoryManager():GetEntity():GetName(idx)
+        local key = npc_key(name)
+        if key == '' then return end
+        local ids = npc_roes.by_name[key]
+        if not ids then
+            for pre, list in pairs(npc_roes.prefix) do if key:sub(1, #pre) == pre then ids = list break end end
+        end
+        if not ids then return end
+        if ui.again.open[1] and ui.again.key == key then again_close() end                    -- you talked to him again: done
+        local want = {}
+        for _, id in ipairs(ids) do
+            if cat_allowed(id) and not roe.active[id] and not queued('add', id) and not roe.settings.blacklist[id] and not completed(id) then want[#want + 1] = id end
+        end
+        if #want == 0 then return end
+        ui.auto_ctx = true
+        local added = queue_adds(want, false)
+        ui.auto_ctx = false
+        if added == 0 then return end
+        local names = {}
+        for _, id in ipairs(want) do if queued('add', id) then names[#names + 1] = rn(id) end end
+        ui.again.npc, ui.again.ids, ui.again.key, ui.again.t = name, want, key, os.clock()
+        ui.again.names = table.concat(names, ', ')
+        ui.again.open[1] = not roe.settings.mute
+        nprint(('Do that again: "%s" is on now - talk to %s again.'):format(ui.again.names, name))
+    end)
+end)
+
+local function again_tick(now)
+    if not ui.again.open[1] then return end
+    local done = true
+    for _, id in ipairs(ui.again.ids) do if roe.active[id] and not completed(id) then done = false end end
+    if now - ui.again.t > 120 or (done and now - ui.again.t > 3 and #ui.queue == 0) then again_close() end
 end
 
 -- drawing ---------------------------------------------------------------------------
@@ -1205,7 +2143,7 @@ local function draw_plan(plan)
         local name = roe_mapping[p.id] or ('#' .. p.id)
         local state, col = '', { 1, 1, 1, 1 }
         if roe.active[p.id] then state, col = '  [active]', COL_GOOD
-        elseif roe.complete[p.id] and not p.force then state, col = '  [done]', COL_DIM end
+        elseif completed(p.id) and not p.force then state, col = '  [done]', COL_DIM end
         imgui.TextColored(col, ('  %s  -  %s%s'):format(name, p.why, state))
     end
 end
@@ -1214,8 +2152,43 @@ local function draw_window()
     imgui.SetNextWindowPos({ 120, 160 }, ImGuiCond_FirstUseEver)
     imgui.SetNextWindowSize({ 470, 640 }, ImGuiCond_FirstUseEver)
     ui.open[1] = true
+    if roe.settings.mini and not ui.mini_sized then          -- started in mini mode: shrink the window once
+        ui.mini_sized = true
+        ui.size_req = { 460, 290 }
+    end
+    if ui.size_req then
+        imgui.SetNextWindowSize(ui.size_req, ImGuiCond_Always)
+        ui.size_req = nil
+    end
     if not theme.begin('RoE Helper', ui.open) then imgui.End() return end
-    theme.header(ui.open, 'RoE', 'HELPER', 'Records of Eminence')
+    local mini = roe.settings.mini and true or false
+    if theme.header(ui.open, 'RoE', 'HELPER', mini and 'Mini' or 'Records of Eminence', mini) then
+        local w, h = imgui.GetWindowSize()
+        if type(w) == 'table' then w, h = w.x or w[1], w.y or w[2] end
+        set_mini(not mini, w, h)
+    end
+    if mini then
+        -- the compact window: where you are, auto mode, and the buttons used most
+        local znorm0, zname0 = current_zone()
+        imgui.TextColored(COL_HEAD, ('%s  -  %s day'):format(zname0, tostring((day_element()))))
+        imgui.SameLine()
+        imgui.TextColored(COL_DIM, ('   RoE %d/%d%s'):format(roe.active:length(), roe.max_count, (#ui.queue > 0) and ('  (' .. #ui.queue .. ' queued)') or ''))
+        if theme.toggle(roe.settings.auto and 'Auto: ON' or 'Auto: OFF', 'auto_m', roe.settings.auto and true or false) then set_auto(not roe.settings.auto) end
+        imgui.SameLine()
+        if btn('Add Zone RoEs', 'zone_m', COL_SEL) then add_zone_roes(nil) end
+        if btn('Clear Conflicts', 'cf_m') then clear_conflicts() end
+        imgui.SameLine()
+        if btn('Clear Zone', 'cz_m') then clear_zone_roes() end
+        if btn('Clear Crystals', 'cc_m') then clear_crystals() end
+        imgui.SameLine()
+        if btn('Clear Spoils', 'cs_m') then clear_spoils() end
+        if os.clock() < ui.msg.t_end then
+            imgui.TextColored(ui.msg.bad and COL_WARN or COL_GOOD, ui.msg.text)
+        end
+        theme.finish()
+        if not ui.open[1] then ui.visible = false end
+        return
+    end
 
     -- status ---------------------------------------------------------------------
     imgui.TextColored(COL_HEAD, ('Active RoEs: %d/%d'):format(roe.active:length(), roe.max_count))
@@ -1253,12 +2226,55 @@ local function draw_window()
     imgui.TextColored(COL_DIM, 'Day/weather are read automatically; "change" cycles a manual override (auto first).')
     imgui.Separator()
 
+    -- mute --------------------------------------------------------------------------
+    if theme.toggle(roe.settings.mute and 'Mute: ON' or 'Mute: OFF', 'mute', roe.settings.mute and true or false) then
+        roe.settings.mute = not roe.settings.mute
+        MUTE.on = roe.settings.mute
+        if MUTE.on then ui.again.open[1] = false end
+        config.save()
+    end
+    if imgui.IsItemHovered() then imgui.SetTooltip('Turns off all chat messages from this addon and the "do that again" box. Replies to commands you type still show.') end
+
+    -- auto mode -------------------------------------------------------------------
+    if theme.toggle(roe.settings.auto and 'Auto mode: ON' or 'Auto mode: OFF', 'auto', roe.settings.auto and true or false) then set_auto(not roe.settings.auto) end
+    imgui.SameLine()
+    if roe.settings.auto then
+        local waiting = (ui.auto_pending ~= nil and ui.auto_pending ~= ui.auto_applied)
+        imgui.TextColored(waiting and COL_WARN or COL_GOOD, waiting and 'waiting for the zone / day to settle...' or (ui.auto_note ~= '' and ui.auto_note or 'in sync'))
+    else
+        imgui.TextColored(COL_DIM, 'adds this zone\'s Conflict RoE and today\'s geode and -ite stone by itself')
+    end
+    if btn('Categories...', 'cats_open') then handlers.cats() end
+    imgui.SameLine()
+    if theme.toggle(roe.settings.beginner and 'Beginner mode: ON' or 'Beginner mode: OFF', 'beginner', roe.settings.beginner and true or false) then set_beginner(not roe.settings.beginner) end
+    if imgui.IsItemHovered() then imgui.SetTooltip('Opens a guide that walks you through the Basics > Tutorial RoEs: it accepts them and tells you what to do.') end
+    imgui.SameLine()
+    if theme.toggle(roe.settings.syncwin ~= false and 'Level sync window: ON' or 'Level sync window: OFF', 'syncwin', roe.settings.syncwin ~= false) then handlers.autosyncwin() end
+    if imgui.IsItemHovered() then imgui.SetTooltip('When you become level synced, a window with every Level Sync RoE opens so you can switch them on or off.') end
+    if theme.toggle(roe.settings.spoiloffer ~= false and 'Spoils offer: ON' or 'Spoils offer: OFF', 'spoil_offer', roe.settings.spoiloffer ~= false) then handlers.spoiloffer() end
+    if imgui.IsItemHovered() then imgui.SetTooltip('When you fight a monster whose name matches a Spoils RoE (Giant Bat -> Bat Wing), a window offers to turn that RoE on.') end
+    if roe.settings.auto then
+        if theme.toggle(roe.settings.drops ~= false and 'Drops: ON' or 'Drops: OFF', 'auto_drops', roe.settings.drops ~= false) then handlers.autodrops() end
+        if imgui.IsItemHovered() then imgui.SetTooltip('When a monster drops an item that has a Spoils RoE (Rabbit Hide...), that RoE is turned on.') end
+        if ui.drop_note ~= '' then imgui.TextColored(COL_DIM, ui.drop_note) end
+        if theme.toggle(roe.settings.fight ~= false and 'Fight: ON' or 'Fight: OFF', 'auto_fight', roe.settings.fight ~= false) then handlers.autofight() end
+        if imgui.IsItemHovered() then imgui.SetTooltip('When you fight a monster that has an RoE (Subjugation: Kirin...), or a kill, level-up or mission RoE applies, it is turned on so the kill counts.') end
+        if ui.fight.note ~= '' then imgui.TextColored(COL_DIM, ui.fight.note) end
+        if theme.toggle(roe.settings.stoneclean ~= false and 'Stone clean: ON' or 'Stone clean: OFF', 'auto_stoneclean', roe.settings.stoneclean ~= false) then handlers.stoneclean() end
+        if imgui.IsItemHovered() then imgui.SetTooltip('When the day changes, the geode / -ite stone RoEs of the elements that are not today\'s are taken off (80%+ done ones stay).') end
+    end
+    imgui.Separator()
+
     -- zone RoEs --------------------------------------------------------------------
     local plan = build_plan()
     if btn('Add Zone RoEs', 'zone', COL_SEL) then add_zone_roes(nil) end
     imgui.SameLine()
     imgui.TextColored(COL_DIM, '(current zone: combat + day/weather stones; no fishing/harvesting)')
     draw_plan(plan)
+    if btn('Clear All Zone Conflicts', 'clrconf') then clear_conflicts() end
+    imgui.SameLine()
+    if btn('Clear All Zone RoEs', 'clrzone') then clear_zone_roes() end
+    imgui.TextColored(COL_DIM, '(conflicts only, or every Conflict and Region RoE that is on)')
     imgui.Separator()
 
     -- manual conflict zone picker (alphabetical, ignoring "The") ---------------------------
@@ -1286,6 +2302,11 @@ local function draw_window()
     if btn('Add All Geodes', 'geo') then add_element_set(roe_zones.GEODES, 'Geodes') end
     imgui.SameLine()
     if btn('Add All -ite Stones', 'ite') then add_element_set(roe_zones.ITES, '-ite stones') end
+    if btn('Clear All Crystals', 'clrcrys') then clear_crystals() end
+    imgui.SameLine()
+    if btn('Clear All Spoils', 'clrspoil') then clear_spoils() end
+    imgui.SameLine()
+    imgui.TextColored(COL_DIM, '(spoils = every "Spoils (...)" RoE)')
     imgui.Separator()
 
     -- dailies ----------------------------------------------------------------------
@@ -1314,6 +2335,10 @@ local function draw_window()
         if imgui.Checkbox((roe_mapping[id] or ('#' .. id)) .. '##rep' .. id, c) then
             repeat_toggle(id, c[1])
         end
+        if imgui.IsItemHovered() and roe_info[id] then
+            local r = roe_info[id]
+            imgui.SetTooltip(('Needs %d  |  %d sparks, %d exp%s'):format(r[1], r[2], r[3], r[4] > 0 and (', ' .. r[4] .. ' cp') or ''))
+        end
         imgui.SameLine()
         if imgui.SmallButton('x##reprem' .. id) then remove_idx = id end
     end
@@ -1341,21 +2366,338 @@ local function draw_window()
         if btn('Remove All RoEs', 'clr') then ui.clear_arm = now + 3 end
     end
 
-    theme.scale_footer()
     theme.finish()
     if not ui.open[1] then ui.visible = false end
 end
 
+
+-- level sync window -----------------------------------------------------------------------
+-- Being level synced opens a window with every "Level Sync ..." RoE, each with an on / off box.
+-- (LEVEL_SYNC_BUFF = 269 is the status effect id of Level Sync; /roehelper syncid <id> if it differs)
+local sync_list = {}
+for id, name in pairs(roe_mapping) do
+    if type(name) == 'string' and name:find('^Level Sync') then sync_list[#sync_list + 1] = id end
+end
+table.sort(sync_list)
+ui.sync_win = { open = { false }, synced = false, next = 0 }
+
+local function level_synced()
+    local ok, r = pcall(function()
+        for _, id in pairs(AshitaCore:GetMemoryManager():GetPlayer():GetBuffs()) do
+            if id == LEVEL_SYNC_BUFF then return true end
+        end
+        return false
+    end)
+    return ok and r or false
+end
+
+local function sync_tick(now)
+    if now < ui.sync_win.next then return end
+    ui.sync_win.next = now + 1
+    local synced = level_synced()
+    if synced and not ui.sync_win.synced and roe.settings.syncwin ~= false then
+        ui.sync_win.open[1] = true
+        say('Level sync detected: the Level Sync RoE window is open.', false)
+    elseif (not synced) and ui.sync_win.synced then
+        ui.sync_win.open[1] = false                          -- the sync ended: the window goes away
+    end
+    ui.sync_win.synced = synced
+end
+
+local function draw_sync_window()
+    if not ui.sync_win.open[1] then return end
+    imgui.SetNextWindowPos({ 640, 200 }, ImGuiCond_FirstUseEver)
+    imgui.SetNextWindowSize({ 430, 250 }, ImGuiCond_FirstUseEver)
+    if not theme.begin('RoE Helper - Level Sync', ui.sync_win.open) then imgui.End() return end
+    theme.header(ui.sync_win.open, 'LEVEL', 'SYNC', 'Level Sync RoEs')
+    imgui.TextColored(COL_DIM, 'Tick the ones you want on while you are level synced.')
+    if not roe.known then imgui.TextColored(COL_WARN, 'RoE status not received yet - zone or add/remove one RoE to sync.') end
+    for _, id in ipairs(sync_list) do
+        local name = roe_mapping[id]
+        local is_on = roe.active[id] ~= nil or queued('add', id)
+        local c = { is_on }
+        if imgui.Checkbox(name .. '##syncroe' .. id, c) then
+            if c[1] then
+                local _, skipped = queue_adds({ id }, true)
+                if skipped[1] then say(skipped[1], true) end
+            else
+                queue_rem(id)
+            end
+        end
+        if roe.active[id] and type(roe.active[id]) == 'number' and roe.active[id] > 0 then
+            imgui.SameLine()
+            imgui.TextColored(COL_DIM, roe.active[id] .. '%')
+        end
+        if name:find('%(UC%)') then
+            imgui.SameLine()
+            imgui.TextColored(COL_DIM, '(needs Unity)')
+        end
+    end
+    if os.clock() < ui.msg.t_end then imgui.TextColored(ui.msg.bad and COL_WARN or COL_GOOD, ui.msg.text) end
+    theme.finish()
+end
+
+-- beginner mode ------------------------------------------------------------------------------
+-- Goes through the Basics > Tutorial RoEs in the order the game lists them: accepts each one it can, tells you in the chat and
+-- in its own window what to do, and moves on when the game reports it done.
+local BEGINNER = {
+    { id = 1,    accept = false, text = 'Unlocks the Records of Eminence. Find one of the A.M.A.N. NPCs in a city (look for them on the map) and talk to them.' },
+    { id = 5,    accept = false, text = 'Unlocks Unity Concord. Talk to a Unity Concord NPC in a city and join a Unity.' },
+    { id = 3,    accept = true,  text = 'Go to a Fields of Valor book (a tome in the field zones, e.g. outside your home city) and accept a training regime from it.' },
+    { id = 4,    accept = true,  text = 'Rest with /heal and recover at least 1 HP. Get a little damaged first if you are at full HP, then type /heal and wait.' },
+    { id = 11,   accept = true,  text = 'Find a Grounds of Valor tome (the Grounds Tome) and accept a training from it.' },
+    { id = 2,    accept = true,  text = 'Go and defeat one enemy. It does not have to give experience, so anything in the field will do.' },
+    { id = 499,  accept = false, text = 'Unlocks Ambuscade. Talk to the Ambuscade NPC in a city.' },
+    { id = 932,  accept = true,  text = 'Call forth an Alter Ego (a Trust): cast one of the Trust spells you have, for example /ma "Valaineral" <me>. Trust magic has to be unlocked first.' },
+    { id = 933,  accept = true,  text = 'Summon Valaineral:  /ma "Valaineral" <me>' },
+    { id = 934,  accept = true,  text = 'Summon Mihli Aliapoh:  /ma "Mihli Aliapoh" <me>' },
+    { id = 935,  accept = true,  text = 'Summon Tenzen:  /ma "Tenzen" <me>' },
+    { id = 936,  accept = true,  text = 'Summon Adelheid:  /ma "Adelheid" <me>' },
+    { id = 937,  accept = true,  text = 'Summon Joachim:  /ma "Joachim" <me>' },
+    { id = 1447, accept = false, text = 'Unlocks the A.M.A.N. Trove. Talk to the A.M.A.N. Trove NPC.' },
+    { id = 1448, accept = false, text = 'Speak with an A.M.A.N. Liaison NPC to finish the Assist Channel objective.' },
+}
+ui.beg = { open = { false }, cur = nil, skipped = {}, said_all = false, next = 0, accepted = {} }
+
+local function beg_current()
+    for i, st in ipairs(BEGINNER) do
+        if not completed(st.id) and not ui.beg.skipped[st.id] then return i, st end
+    end
+    return nil
+end
+
+local function beg_announce(i, st)
+    local name = roe_mapping[st.id] or ('#' .. st.id)
+    nprint(('[Beginner %d/%d] %s'):format(i, #BEGINNER, name))
+    nprint('  ' .. st.text)
+end
+
+local function beg_accept(st)
+    if not st.accept or roe.active[st.id] or queued('add', st.id) or completed(st.id) then return end
+    local added = queue_adds({ st.id }, false)
+    if added > 0 then nprint(('  Accepted the "%s" RoE for you.'):format(rn(st.id))) end
+end
+
+set_beginner = function(on)
+    roe.settings.beginner = on and true or false
+    config.save()
+    ui.beg.open[1] = roe.settings.beginner
+    ui.beg.cur, ui.beg.said_all, ui.beg.skipped, ui.beg.accepted = nil, false, {}, {}
+    if on then nprint('Beginner mode on: it will walk you through the Basics > Tutorial RoEs.') else nprint('Beginner mode off.') end
+end
+
+local function beginner_tick(now)
+    if not roe.settings.beginner or not roe.known then return end
+    if now < ui.beg.next then return end
+    ui.beg.next = now + 1
+    local i, st = beg_current()
+    if not i then
+        if not ui.beg.said_all then
+            ui.beg.said_all = true
+            ui.beg.cur = nil
+            nprint('[Beginner] All the Basics > Tutorial RoEs are done (or skipped). Beginner mode can be switched off.')
+        end
+        return
+    end
+    ui.beg.said_all = false
+    if ui.beg.cur ~= st.id then
+        if ui.beg.cur then nprint('[Beginner] Done: ' .. rn(ui.beg.cur)) end
+        ui.beg.cur = st.id
+        beg_announce(i, st)
+    end
+    if st.accept and not ui.beg.accepted[st.id] and #ui.queue == 0 then
+        ui.beg.accepted[st.id] = true
+        beg_accept(st)
+    end
+end
+
+local function draw_again_window()
+    if not ui.again.open[1] then return end
+    imgui.SetNextWindowPos({ 640, 120 }, ImGuiCond_FirstUseEver)
+    imgui.SetNextWindowSize({ 400, 150 }, ImGuiCond_FirstUseEver)
+    if not theme.begin('RoE Helper - Do that again', ui.again.open) then imgui.End() return end
+    theme.header(ui.again.open, 'DO THAT', 'AGAIN', 'RoE turned on')
+    imgui.TextColored(COL_GOOD, ('"%s" is on now.'):format(ui.again.names or ''))
+    imgui.TextWrapped(('It was off when you talked to %s, so it did not count. Talk to %s again.'):format(ui.again.npc, ui.again.npc))
+    if theme.accent('Okay##again_ok', nil, true) then again_close() end
+    theme.finish()
+end
+
+ui.cats_win = { open = { false } }
+local function draw_cats_window()
+    if not ui.cats_win.open[1] then return end
+    roe.settings.cats_off = roe.settings.cats_off or T{}
+    imgui.SetNextWindowPos({ 640, 200 }, ImGuiCond_FirstUseEver)
+    imgui.SetNextWindowSize({ 420, 520 }, ImGuiCond_FirstUseEver)
+    if not theme.begin('RoE Helper - Categories', ui.cats_win.open) then imgui.End() return end
+    theme.header(ui.cats_win.open, 'RoE', 'CATEGORIES', 'What auto mode may turn on')
+    imgui.TextWrapped('Untick a category and auto mode (zone, stones, drops, fight, do that again) will not turn those RoEs on. RoEs you add yourself are never blocked.')
+    if btn('All on', 'cats_all_on') then roe.settings.cats_off = T{} config.save() end
+    imgui.SameLine()
+    if theme.toggle(roe.settings.grey_unimpl ~= false and 'Grey out inactive: ON' or 'Grey out inactive: OFF', 'cats_grey', roe.settings.grey_unimpl ~= false) then
+        roe.settings.grey_unimpl = not (roe.settings.grey_unimpl ~= false) config.save()
+    end
+    if imgui.IsItemHovered() then imgui.SetTooltip('Grey out RoEs / categories the server does not implement (RoE ids that LandSandBoat has no record for). Other servers may differ.') end
+    imgui.SameLine()
+    if btn('All off', 'cats_all_off') then for _, c in ipairs(cats.list) do roe.settings.cats_off[c] = true end config.save() end
+    imgui.Separator()
+    local tops, order = {}, {}
+    for _, c in ipairs(cats.list) do
+        local top = c:match('^(.-)/') or c
+        if not tops[top] then tops[top] = {} order[#order + 1] = top end
+        tops[top][#tops[top] + 1] = c
+    end
+    table.sort(order)
+    local grey = roe.settings.grey_unimpl ~= false
+    if not cats.count then                                     -- RoEs in each category: total and implemented on the server
+        cats.count = {}
+        for id, i in pairs(cats.of) do
+            local c = cats.list[i]
+            local t = cats.count[c] or { 0, 0 }
+            t[1] = t[1] + 1
+            if cats.impl[id] then t[2] = t[2] + 1 end
+            cats.count[c] = t
+        end
+    end
+    for _, top in ipairs(order) do
+        local subs = tops[top]
+        local n_on = 0
+        for _, c in ipairs(subs) do if not roe.settings.cats_off[c] then n_on = n_on + 1 end end
+        local all_on = n_on == #subs
+        local v = { n_on > 0 }                                   -- ticked when at least one subcategory is on
+        -- some on: a dimmer tick; all on: no tick, a filled circle instead
+        imgui.PushStyleColor(ImGuiCol_CheckMark, all_on and { 0, 0, 0, 0 } or { 0.6, 0.6, 0.6, 0.85 })
+        local top_clicked = imgui.Checkbox(('##cattop' .. top), v)
+        imgui.PopStyleColor()
+        if all_on then
+            local ok, x1, y1, x2, y2 = pcall(function()
+                local a, c = imgui.GetItemRectMin(), imgui.GetItemRectMax()
+                local mx, my, nx, ny
+                if type(a) == 'table' then mx, my = a[1] or a.x, a[2] or a.y else mx, my = imgui.GetItemRectMin() end
+                if type(c) == 'table' then nx, ny = c[1] or c.x, c[2] or c.y else nx, ny = imgui.GetItemRectMax() end
+                return mx, my, nx, ny
+            end)
+            local dl = ok and x1 and y2 and imgui.GetWindowDrawList()
+            if dl then
+                local g = theme.C.green or { 0.4, 1, 0.5, 1 }
+                dl:AddCircleFilled({ (x1 + x2) / 2, (y1 + y2) / 2 }, (x2 - x1) * 0.28, imgui.GetColorU32(g), 16)
+            end
+        end
+        if top_clicked then
+            for _, c in ipairs(subs) do roe.settings.cats_off[c] = (not v[1]) and true or nil end
+            config.save()
+        end
+        imgui.SameLine()
+        local top_total, top_impl = 0, 0
+        for _, c in ipairs(subs) do top_total = top_total + cats.count[c][1] top_impl = top_impl + cats.count[c][2] end
+        local top_dead = grey and top_impl == 0
+        if top_dead then imgui.PushStyleColor(ImGuiCol_Text, { 0.5, 0.5, 0.5, 0.7 }) end
+        local open_tree = imgui.TreeNode(('%s  (%d/%d)###cattree%s'):format(top, n_on, #subs, top))
+        if top_dead then imgui.PopStyleColor() end
+        if open_tree then
+            for _, c in ipairs(subs) do
+                local on = { not roe.settings.cats_off[c] }
+                local ct = cats.count[c]
+                local dead = grey and ct[2] == 0
+                local part = grey and ct[2] > 0 and ct[2] < ct[1]
+                if dead then imgui.PushStyleColor(ImGuiCol_Text, { 0.5, 0.5, 0.5, 0.7 }) end
+                local label = (c:match('/(.*)$') or c) .. (part and ('  (%d/%d active)'):format(ct[2], ct[1]) or dead and '  (not active on server)' or '')
+                local clicked = imgui.Checkbox(label .. '##cat' .. c, on)
+                if dead then imgui.PopStyleColor() end
+                if clicked then
+                    roe.settings.cats_off[c] = (not on[1]) and true or nil
+                    config.save()
+                end
+            end
+            imgui.TreePop()
+        end
+    end
+    theme.finish()
+end
+
+local function draw_beginner_window()
+    if not roe.settings.beginner then return end
+    if not ui.beg.open[1] then set_beginner(false) return end         -- closing the window turns beginner mode off
+    imgui.SetNextWindowPos({ 640, 470 }, ImGuiCond_FirstUseEver)
+    imgui.SetNextWindowSize({ 470, 430 }, ImGuiCond_FirstUseEver)
+    if not theme.begin('RoE Helper - Beginner', ui.beg.open) then imgui.End() return end
+    theme.header(ui.beg.open, 'BEGINNER', 'MODE', 'Basics > Tutorial')
+    local i, st = beg_current()
+    if not roe.known then
+        imgui.TextColored(COL_WARN, 'RoE status not received yet - zone or add/remove one RoE to sync.')
+    elseif i then
+        imgui.TextColored(COL_HEAD, ('Step %d of %d:  %s'):format(i, #BEGINNER, roe_mapping[st.id] or ('#' .. st.id)))
+        imgui.TextWrapped(st.text)
+        local prog = roe.active[st.id]
+        if prog ~= nil then
+            imgui.TextColored(COL_GOOD, ('The RoE is accepted%s.'):format((type(prog) == 'number' and prog > 0) and (' (' .. prog .. '%)') or ''))
+        elseif st.accept then
+            imgui.TextColored(COL_WARN, 'The RoE is not accepted yet.')
+        else
+            imgui.TextColored(COL_DIM, 'This one is done in the game world; it finishes by itself.')
+        end
+        if st.accept and prog == nil and btn('Accept this RoE', 'beg_acc', COL_SEL) then beg_accept(st) end
+        if btn('Say it in chat again', 'beg_say') then beg_announce(i, st) end
+        imgui.SameLine()
+        if btn('Skip this step', 'beg_skip') then ui.beg.skipped[st.id] = true nprint('[Beginner] Skipped ' .. (roe_mapping[st.id] or st.id)) end
+    else
+        imgui.TextColored(COL_GOOD, 'All the Basics > Tutorial RoEs are done (or skipped).')
+    end
+    imgui.Separator()
+    for n, step in ipairs(BEGINNER) do
+        local mark, col = '[ ]', COL_DIM
+        if completed(step.id) then mark, col = '[x]', COL_GOOD
+        elseif ui.beg.skipped[step.id] then mark, col = '[-]', COL_DIM
+        elseif st and step.id == st.id then mark, col = '[>]', COL_HEAD end
+        imgui.TextColored(col, ('%s %s'):format(mark, roe_mapping[step.id] or ('#' .. step.id)))
+    end
+    theme.finish()
+end
+
+-- the automatic features respect the category filter
+local _auto_tick, _extras_tick, _fight_tick = auto_tick, extras_tick, fight_tick
+local function in_auto(fn, now)
+    ui.auto_ctx = true
+    local ok, err = pcall(fn, now)
+    ui.auto_ctx = false
+    if not ok then error(err, 0) end
+end
+auto_tick   = function(now) in_auto(_auto_tick, now) end
+extras_tick = function(now) in_auto(_extras_tick, now) end
+fight_tick  = function(now) in_auto(_fight_tick, now) end
+
 ashita.events.register('d3d_present', 'roe_ui_present', function()
     pump_queue(os.clock())
+    auto_tick(os.clock())
+    extras_tick(os.clock())
+    fight_tick(os.clock())
+    ui.spoil.tick(os.clock())
+    sync_tick(os.clock())
+    beginner_tick(os.clock())
+    again_tick(os.clock())
+    do
+        local nc, nv = theme.push()
+        draw_sync_window()
+        draw_beginner_window()
+        draw_again_window()
+        ui.spoil.draw()
+        draw_cats_window()
+        theme.pop(nc, nv)
+    end
     if ui.visible then
         local nc, nv = theme.push()
         draw_window()
         theme.pop(nc, nv)
+    elseif ui.btn and ui.btn.enabled then
+        ui.btn:draw(function() ui.visible = true ui.open[1] = true end)             -- the small button stands in for the window
     end
 end)
 
 ashita.events.register('load', 'roe_ui_load', function()
+    ui.btn = require('launcher').new({ id = 'roehelper', title = 'RoE Helper', icon = 'medal', accent = { 0.94, 0.77, 0.42, 1 }, x = 24, y = 150,
+        file = function() return ('%sconfig\\addons\\roehelper\\button.cfg'):format(AshitaCore:GetInstallPath()) end })
+    ui.btn:load()
+    if ui.btn.enabled then ui.visible = false end                                  -- start as the small button
     build_indexes()
     repeatables()
 end)

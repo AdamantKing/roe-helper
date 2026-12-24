@@ -1563,7 +1563,29 @@ local roe_mapping = {
     [4069] = "Scenarios 24",
     [4070] = "Scenarios 23",
     [4071] = "Scenarios 22",
-    [4072] = "Scenarios 21"
+    [4072] = "Scenarios 21",
+    [2985] = "Plaudits! (VB)",
+    [2987] = "Thanks and Come Again! (VB)",
+    [2992] = "The Pioneering Spirit (VB)",
+    [2995] = "Egg-xactly (VB)",
+    [3072] = "Chocobo Digging (VBD)",
+    [3077] = "A Flawless Technique (VBD)",
+    [3086] = "Meeble Burrows (VBD)",
+    [3087] = "Treasure Connoisseur (VBD)",
+    [3089] = "Stock and Awe (VBD)",
+    [3090] = "Materiel Storm (VBD)",
+    [3098] = "Comet Time! (VBD)",
+    [3099] = "Unity: Wanted (VBD)",
+    [4074] = "Scenarios 13",
+    [4075] = "Scenarios 14",
+    [4076] = "Scenarios 15",
+    [4077] = "Scenarios 16",
+    [4078] = "Scenarios 17",
+    [4079] = "Fishing: Lu Shang's Fishing Rod",
+    [4082] = "Vanquish Multiple Enemies (D)",
+    [4083] = "Buff Allies (D)",
+    [4084] = "Heal for 500+ HP (D)",
+    [4086] = "Unlocking Scenarios X"
 }
 
 return roe_mapping

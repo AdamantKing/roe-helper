@@ -1,0 +1,9 @@
+Window background textures (Window1-8: -bg, -tl, -tr, -bl, -br)
+
+Source: the XIUI addon for Ashita, https://github.com/tirem/XIUI, XIUI/assets/backgrounds, licensed GPL-3.0
+(full text in LICENSE-GPL-3.0.txt). These files are redistributed unchanged.
+
+They reproduce the look of the menu windows of Final Fantasy XI. The artwork in the game belongs to Square Enix;
+this addon is a fan project and is not affiliated with or endorsed by Square Enix.
+
+See the README of the addon for how the rest of it is licensed.
